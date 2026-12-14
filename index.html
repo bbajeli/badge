@@ -51,6 +51,7 @@ td{text-align:right;padding:7px 3px;border-bottom:1px solid var(--bd);font-varia
 th:first-child,td:first-child{text-align:left}
 tr:last-child td{border:0}
 .co-t{color:var(--co)}
+.set{padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);text-align:right}
 .pick{cursor:pointer;padding:9px 6px;border-radius:10px;background:var(--bg);border:1px dashed var(--bd)}
 .pick::after{content:' ▾';color:var(--mu)}
 .ov{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:flex-end;justify-content:center;z-index:50}
@@ -74,6 +75,8 @@ tr:last-child td{border:0}
     <div style="margin-top:12px">
       <div class="sw"><span>🏠 Smart working</span><input type="checkbox" id="swt"></div>
       <div class="sw"><span>🎉 Festività</span><input type="checkbox" id="hol"></div>
+      <div class="sw"><span>🌴 Ferie</span><input type="checkbox" id="fer"></div>
+      <div class="sw"><span>☎️ On Call</span><input type="checkbox" id="oc"></div>
       <div class="sw c"><span>📟 Call Out <span class="mu">(i badge registrano il Call Out)</span></span><input type="checkbox" id="cot"></div>
     </div>
     <div class="big" id="bigs">
@@ -95,6 +98,7 @@ tr:last-child td{border:0}
     </div>
     <div class="row" style="margin-top:10px"><span>Ore nette del giorno</span><b id="dnet">–</b></div>
     <div class="row" id="dcorow" style="display:none"><span class="co-t">📟 di cui Call Out</span><b class="co-t" id="dco"></b></div>
+    <div class="row" id="docrow" style="display:none"><span>☎️ On Call (reperibilità)</span><b id="doc"></b></div>
     <div class="live" id="live"></div>
   </div>
 
@@ -120,18 +124,23 @@ tr:last-child td{border:0}
   <div class="card">
     <h2>Impostazioni e dati</h2>
     <div class="row"><span>Ore giornaliere previste</span><input type="number" id="target" min="0" max="24" step="0.25" style="width:80px;padding:8px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);text-align:right"></div>
+    <div class="row"><span>Ore on call giornaliere</span><input type="number" id="oncall" min="0" max="24" step="0.25" class="set" style="width:80px"></div>
+    <div class="row"><span>Programma (statino)</span><input type="text" id="prog" class="set" style="width:150px"></div>
+    <div class="row"><span>Commessa (statino)</span><input type="text" id="comm" class="set" style="width:150px"></div>
+    <div class="row"><span>Nome nel file statino</span><input type="text" id="fname" class="set" style="width:150px" placeholder="NomeCognome"></div>
     <div class="add">
       <button class="btn g" id="exp">Esporta CSV</button>
       <button class="btn g" id="imp">Importa CSV</button>
       <input type="file" id="file" accept=".csv,text/csv,text/plain" hidden>
     </div>
+    <div class="add"><button class="btn g" id="stat" style="width:100%">📄 Genera statino Excel</button></div>
   </div>
 </main>
 <div class="ov" id="ov"><div class="sheet" id="sheet"></div></div>
 
 <script>
 const KEY='badge.v1', SW_MIN=480, SW_IN='08:00', SW_OUT='17:00';
-let S={days:{},target:8};
+let S={days:{},target:8,oncall:12,prog:'',comm:'',fname:''};
 try{const r=localStorage.getItem(KEY);if(r)S=Object.assign(S,JSON.parse(r))}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 const $=id=>document.getElementById(id);
@@ -142,9 +151,9 @@ const hm=m=>{const s=m<0?'-':'';m=Math.abs(Math.round(m));return s+Math.floor(m/
 const hh=m=>{const s=m<0?'-':(m>0?'+':'');m=Math.abs(Math.round(m));return s+Math.floor(m/60)+':'+pad(m%60)};
 const hn=m=>{m=Math.round(m);return Math.floor(m/60)+':'+pad(m%60)};
 const tm=iso=>{const d=new Date(iso);return pad(d.getHours())+':'+pad(d.getMinutes())};
-const day=k=>S.days[k]||(S.days[k]={punches:[],lunch:0,sw:false,hol:false});
+const day=k=>S.days[k]||(S.days[k]={punches:[],lunch:0,sw:false,hol:false,fer:false,oc:false});
 const isWork=d=>d.getDay()>0&&d.getDay()<6;
-const sorted=D=>[...D.punches].sort((a,b)=>a.t<b.t?-1:1);
+const sorted=D=>[...D.punches].sort((a,b)=>a.t<b.t?-1:a.t>b.t?1:0);
 
 let cur=key(new Date()), period='day', filt='all', coMode=false, pref=new Date();
 
@@ -172,17 +181,21 @@ function minutes(k){
   const live=k===key(new Date()), p=sorted(D);
   const r=pairs(p.filter(x=>!x.co),live), c=pairs(p.filter(x=>x.co),live);
   let reg,ro;
-  if(D.sw){reg=SW_MIN;ro=false}
+  if(D.fer){reg=0;ro=false}
+  else if(D.sw){reg=SW_MIN;ro=false}
   else{reg=Math.max(0,r.tot-Math.min(D.lunch||0,r.tot));ro=r.open}
   return{reg,co:c.tot,m:reg+c.tot,open:ro||c.open};
 }
 
+const ferieMin=(k,d)=>{const D=S.days[k];return D&&D.fer&&isWork(d)&&!D.hol?S.target*60:0};
+const ocMin=k=>{const D=S.days[k];return D&&D.oc?Math.max(0,S.oncall*60-minutes(k).m):0};
+
 function renderDay(){
   const d=parse(cur), today=cur===key(new Date());
   $('dlabel').textContent=(today?'Oggi · ':'')+d.toLocaleDateString('it-IT',{weekday:'long',day:'numeric',month:'long'});
-  const D=S.days[cur]||{punches:[],lunch:0,sw:false,hol:false};
-  const sw=!!D.sw, off=sw&&!coMode;
-  $('swt').checked=sw;$('hol').checked=!!D.hol;$('cot').checked=coMode;
+  const D=S.days[cur]||{punches:[],lunch:0};
+  const sw=!!D.sw, fer=!!D.fer, off=(sw||fer)&&!coMode;
+  $('swt').checked=sw;$('hol').checked=!!D.hol;$('fer').checked=fer;$('oc').checked=!!D.oc;$('cot').checked=coMode;
   $('bigs').classList.toggle('co',coMode);
   $('bin').textContent=coMode?'Call Out IN':'Badge IN';
   $('bout').textContent=coMode?'Call Out OUT':'Badge OUT';
@@ -190,16 +203,19 @@ function renderDay(){
   $('bin').disabled=off||!(today&&(!last||last.type==='out'));
   $('bout').disabled=off||!(today&&last&&last.type==='in');
   $('manual').style.display=off?'none':'flex';
-  const shown=p.filter(x=>sw?x.co:true);
-  const rowsH=shown.map(x=>`<div class="row"><span class="${x.co?'co-t':''}">${x.co?'📟 ':''}${x.type==='in'?'🟢 Entrata':'🔴 Uscita'}</span><span><b>${tm(x.t)}</b><button class="x" data-t="${x.t}">✕</button></span></div>`).join('');
-  $('punches').innerHTML=(sw?`<div class="note">Smart working: giornata standard ${SW_IN}–${SW_OUT}, pausa 1 ora</div>`:'')+(rowsH||(sw?'':'<div class="mu">Nessuna timbratura</div>'));
-  $('lunch').classList.toggle('dis',sw);
-  const lv=sw?60:(D.lunch||0);
+  const shown=p.filter(x=>(sw||fer)?x.co:true);
+  const rowsH=shown.map(x=>`<div class="row"><span class="${x.co?'co-t':''}">${x.co?'📟 ':''}${x.type==='in'?'🟢 Entrata':'🔴 Uscita'}</span><span><b>${tm(x.t)}</b><button class="x" data-t="${x.t}" data-y="${x.type}" data-c="${x.co?1:0}">✕</button></span></div>`).join('');
+  const note=fer?'Ferie: giornata di ferie (R* nello statino)':(sw?`Smart working: giornata standard ${SW_IN}–${SW_OUT}, pausa 1 ora`:'');
+  $('punches').innerHTML=(note?`<div class="note">${note}</div>`:'')+(rowsH||((sw||fer)?'':'<div class="mu">Nessuna timbratura</div>'));
+  $('lunch').classList.toggle('dis',sw||fer);
+  const lv=fer?-1:(sw?60:(D.lunch||0));
   document.querySelectorAll('#lunch button').forEach(b=>b.classList.toggle('on',+b.dataset.v===lv));
   const r=minutes(cur);
-  $('dnet').textContent=(r.m||sw)?hm(r.m):'–';
+  $('dnet').textContent=(r.m||sw||fer)?hm(r.m):'–';
   $('dcorow').style.display=r.co>0?'flex':'none';
   $('dco').textContent=hm(r.co);
+  $('docrow').style.display=D.oc?'flex':'none';
+  $('doc').textContent=hm(D.oc?ocMin(cur):0);
   $('live').textContent=r.open&&today?'● In corso: il tempo sta scorrendo':(r.open?'⚠ Manca l’uscita':'');
   $('dnext').disabled=cur>=key(new Date());
 }
@@ -218,16 +234,18 @@ function renderPeriod(){
   document.querySelectorAll('#filt button').forEach(x=>x.classList.toggle('on',x.dataset.v===filt));
   const{a,b,label}=range(); $('plabel').textContent=label;
   const todayK=key(new Date()), tgt=S.target*60, F=filt==='co';
-  let tot=0,exp=0,worked=0,swd=0,cot=0,cod=0,hol=0,rows='';
+  let tot=0,exp=0,worked=0,swd=0,cot=0,cod=0,hol=0,ferd=0,ferm=0,ocn=0,ocm=0,rows='';
   for(let d=new Date(a);d<=b;d=new Date(d.getFullYear(),d.getMonth(),d.getDate()+1)){
-    const k=key(d), D=S.days[k], r=minutes(k), wk=isWork(d);
+    const k=key(d), D=S.days[k], r=minutes(k), wk=isWork(d), past=k<=todayK;
     tot+=r.m;cot+=r.co;if(r.co>0)cod++;
-    const isHol=!!(D&&D.hol), dexp=(wk&&!isHol)?tgt:0;
-    if(k<=todayK){exp+=dexp;if(wk&&isHol)hol++}
-    const has=!!(D&&(D.sw||D.punches.length));
-    if(has){worked++;if(D.sw)swd++}
+    const isHol=!!(D&&D.hol), dexp=(wk&&!isHol)?tgt:0, fm=past?ferieMin(k,d):0;
+    if(past){exp+=dexp;ferm+=fm;if(wk&&isHol)hol++;if(fm)ferd++}
+    if(D&&D.oc){ocn++;ocm+=ocMin(k)}
+    const isFer=!!(D&&D.fer);
+    const has=!!(D&&(D.sw||D.punches.length||isFer));
+    if(D&&!isFer&&(D.sw||D.punches.length)){worked++;if(D.sw)swd++}
     if(period==='year')continue;
-    const dl=d.toLocaleDateString('it-IT',{weekday:'short',day:'numeric',month:'short'})+(D&&D.sw?' 🏠':'')+(isHol?' 🎉':'')+(r.co>0?' <span class="co-t">📟</span>':'');
+    const dl=d.toLocaleDateString('it-IT',{weekday:'short',day:'numeric',month:'short'})+(D&&D.sw&&!isFer?' 🏠':'')+(isFer?' 🌴':'')+(isHol?' 🎉':'')+(D&&D.oc?' ☎️':'')+(r.co>0?' <span class="co-t">📟</span>':'');
     if(F){
       if(r.co>0){
         const ivs=intervals(sorted(D).filter(x=>x.co)).join(' · ');
@@ -235,12 +253,13 @@ function renderPeriod(){
       }
     }else if(has){
       let io='SW',pa='1h';
-      if(!D.sw){
+      if(isFer){io='Ferie';pa='–'}
+      else if(!D.sw){
         const p=sorted(D).filter(x=>!x.co),fi=p.find(x=>x.type==='in'),lo=[...p].reverse().find(x=>x.type==='out');
         io=fi||lo?(fi?tm(fi.t):'–')+'–'+(lo?tm(lo.t):'…'):'–';
         pa=D.lunch?(D.lunch===60?'1h':D.lunch+'′'):'–';
       }
-      const df=r.m-dexp;
+      const df=r.m+fm-dexp;
       rows+=`<tr><td>${dl}</td><td>${io}</td><td>${pa}</td><td>${hn(r.m)}</td><td class="${df>=0?'pos':'neg'}">${hh(df)}</td></tr>`;
     }
   }
@@ -252,22 +271,25 @@ function renderPeriod(){
     return;
   }
   $('ptot').textContent=hm(tot);
-  const diff=tot-exp;
+  const diff=tot+ferm-exp;
   $('pdiff').innerHTML=`Previste: ${hm(exp)} · Saldo: <b class="${diff>=0?'pos':'neg'}">${diff>=0?'+':''}${hm(diff)}</b>`;
-  $('pstat').innerHTML=`Giorni lavorati: ${worked}`+(swd?` (smart working: ${swd})`:'')+(hol?` · 🎉 Festività: ${hol}`:'')+(cot?` · <span class="co-t">📟 Call Out: ${hm(cot)}</span>`:'');
+  $('pstat').innerHTML=`Giorni lavorati: ${worked}`+(swd?` (smart working: ${swd})`:'')+(ferd?` · 🌴 Ferie: ${ferd} (${hm(ferm)})`:'')+(hol?` · 🎉 Festività: ${hol}`:'')+(ocn?` · ☎️ On Call: ${ocn} gg (${hm(ocm)})`:'')+(cot?` · <span class="co-t">📟 Call Out: ${hm(cot)}</span>`:'');
   $('ptable').innerHTML=period==='year'?'':(rows?`<table><thead><tr><th>Giorno</th><th>In–Out</th><th>Pausa</th><th>Ore</th><th>Saldo</th></tr></thead><tbody>${rows}</tbody></table>`:'<div class="note">Nessun dato</div>');
 }
 
-function render(){renderDay();renderPeriod();$('target').value=S.target}
+function render(){renderDay();renderPeriod();$('target').value=S.target;$('oncall').value=S.oncall;$('prog').value=S.prog||'';$('comm').value=S.comm||'';$('fname').value=S.fname||''}
 
 function punch(type,date=new Date()){
-  const x={t:date.toISOString(),type};if(coMode)x.co=true;
+  const r=new Date(Math.round(date.getTime()/60000)*60000);   // minuto più vicino (secondi = 00)
+  const x={t:r.toISOString(),type};if(coMode)x.co=true;
   day(cur).punches.push(x);save();render();
 }
 $('bin').onclick=()=>punch('in');
 $('bout').onclick=()=>punch('out');
 $('swt').onchange=e=>{day(cur).sw=e.target.checked;save();render()};
 $('hol').onchange=e=>{day(cur).hol=e.target.checked;save();render()};
+$('fer').onchange=e=>{day(cur).fer=e.target.checked;save();render()};
+$('oc').onchange=e=>{day(cur).oc=e.target.checked;save();render()};
 $('cot').onchange=e=>{coMode=e.target.checked;render()};
 $('madd').onclick=()=>{
   const v=$('mtime').value; if(!v)return;
@@ -275,8 +297,9 @@ $('madd').onclick=()=>{
   punch($('mtype').value,d);
 };
 $('punches').onclick=e=>{
-  const t=e.target.dataset&&e.target.dataset.t; if(!t)return;
-  const D=day(cur);D.punches=D.punches.filter(x=>x.t!==t);save();render();
+  const b=e.target.closest&&e.target.closest('.x'); if(!b)return;
+  const D=day(cur),i=D.punches.findIndex(x=>x.t===b.dataset.t&&x.type===b.dataset.y&&(x.co?'1':'0')===b.dataset.c);
+  if(i>=0){D.punches.splice(i,1);save();render()}
 };
 $('lunch').onclick=e=>{
   if(!e.target.dataset.v)return;day(cur).lunch=+e.target.dataset.v;save();render();
@@ -295,28 +318,33 @@ const shiftP=n=>{
 };
 $('pprev').onclick=()=>shiftP(-1);
 $('pnext').onclick=()=>shiftP(1);
-$('target').onchange=e=>{S.target=Math.max(0,+e.target.value||0);save();renderPeriod()};
+$('target').onchange=e=>{S.target=Math.max(0,+e.target.value||0);save();render()};
+$('oncall').onchange=e=>{S.oncall=Math.max(0,+e.target.value||0);save();render()};
+$('prog').onchange=e=>{S.prog=e.target.value.trim();save()};
+$('comm').onchange=e=>{S.comm=e.target.value.trim();save()};
+$('fname').onchange=e=>{S.fname=e.target.value.replace(/[^\w\-]/g,'');save();render()};
 
-/* CSV: data;tipo;valore  (tipo = TARGET, SMART, FESTIVO, PAUSA, IN, OUT, COIN, COOUT) */
+/* CSV: data;tipo;valore  (tipo = TARGET, ORE_ONCALL, SMART, FESTIVO, FERIE, ONCALL, PAUSA, IN, OUT, COIN, COOUT) */
 function toCSV(){
-  const L=['data;tipo;valore','0000-00-00;TARGET;'+S.target];
+  const L=['data;tipo;valore','0000-00-00;TARGET;'+S.target,'0000-00-00;ORE_ONCALL;'+S.oncall];
   Object.keys(S.days).sort().forEach(k=>{
     const D=S.days[k];
     if(D.sw)L.push(k+';SMART;1');
     if(D.hol)L.push(k+';FESTIVO;1');
+    if(D.fer)L.push(k+';FERIE;1');
+    if(D.oc)L.push(k+';ONCALL;1');
     if(D.lunch)L.push(k+';PAUSA;'+D.lunch);
     sorted(D).forEach(x=>{const d=new Date(x.t);L.push(k+';'+(x.co?'CO':'')+x.type.toUpperCase()+';'+pad(d.getHours())+':'+pad(d.getMinutes())+':'+pad(d.getSeconds()))});
   });
   return L.join('\n')+'\n';
 }
-$('exp').onclick=async()=>{
-  const name='badge-'+key(new Date())+'.csv';
-  const file=new File([toCSV()],name,{type:'text/csv'});
+async function saveFile(file){
   try{
-    if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:name});return}
+    if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:file.name});return}
   }catch(e){if(e&&e.name==='AbortError')return}
-  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;a.click();
-};
+  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=file.name;a.click();
+}
+$('exp').onclick=()=>saveFile(new File([toCSV()],'badge-'+key(new Date())+'.csv',{type:'text/csv'}));
 $('imp').onclick=()=>$('file').click();
 $('file').onchange=e=>{
   const f=e.target.files[0]; e.target.value=''; if(!f)return;
@@ -324,20 +352,22 @@ $('file').onchange=e=>{
     const lines=t.replace(/^\uFEFF/,'').split(/\r?\n/).filter(l=>l.trim());
     if(!lines.length)return alert('File vuoto');
     const sep=lines[0].includes(';')?';':',';
-    const N={days:{},target:S.target};let ok=0;
+    const N={days:{},target:S.target,oncall:S.oncall,prog:S.prog,comm:S.comm,fname:S.fname};let ok=0;
     const yes=v=>v==='1'||/^(true|si|sì)$/i.test(v);
     for(const l of lines){
       const[c,tp,v]=l.split(sep).map(s=>s.trim());
       if(!c||!tp||c.toLowerCase()==='data')continue;
       const T=tp.toUpperCase();
-      if(T==='TARGET'){const n=parseFloat(String(v).replace(',','.'));if(!isNaN(n)){N.target=n;ok++}continue}
+      if(T==='TARGET'||T==='ORE_ONCALL'){const n=parseFloat(String(v).replace(',','.'));if(!isNaN(n)){N[T==='TARGET'?'target':'oncall']=n;ok++}continue}
       if(!/^\d{4}-\d{2}-\d{2}$/.test(c))continue;
-      const D=N.days[c]||(N.days[c]={punches:[],lunch:0,sw:false,hol:false});
+      const D=N.days[c]||(N.days[c]={punches:[],lunch:0,sw:false,hol:false,fer:false,oc:false});
       if(T==='SMART'){D.sw=yes(v);ok++}
       else if(T==='FESTIVO'){D.hol=yes(v);ok++}
+      else if(T==='FERIE'){D.fer=yes(v);ok++}
+      else if(T==='ONCALL'){D.oc=yes(v);ok++}
       else if(T==='PAUSA'){D.lunch=parseInt(v)||0;ok++}
       else if(['IN','OUT','COIN','COOUT'].includes(T)&&/^\d{1,2}:\d{2}(:\d{2})?$/.test(v)){
-        const[h,mi,s]=v.split(':').map(Number),d=parse(c);d.setHours(h,mi,s||0,0);
+        const[hh_,mi,s]=v.split(':').map(Number),d=parse(c);d.setHours(hh_,mi,s||0,0);
         const x={t:d.toISOString(),type:T.endsWith('IN')?'in':'out'};if(T[0]==='C')x.co=true;
         D.punches.push(x);ok++;
       }
@@ -347,6 +377,7 @@ $('file').onchange=e=>{
     S=N;save();render();
   });
 };
+
 /* Selettore rapido del periodo */
 function closePick(){$('ov').classList.remove('on')}
 function openPick(){
@@ -383,6 +414,122 @@ function openDayPick(){
 }
 $('dlabel').onclick=openDayPick;
 $('ov').onclick=e=>{if(e.target.id==='ov')closePick()};
+
+/* ===== Statino Excel (modello incorporato, compilato con JSZip) ===== */
+const TPL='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';
+const MESI=['Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
+let zipP=null;
+function loadZip(){
+  if(window.JSZip)return Promise.resolve();
+  return zipP||(zipP=new Promise((ok,ko)=>{
+    const s=document.createElement('script');
+    s.src='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+    s.onload=ok;s.onerror=()=>{zipP=null;ko(new Error('JSZip non raggiungibile'))};
+    document.head.appendChild(s);
+  }));
+}
+const colL=i=>{let s='';while(i>0){const m=(i-1)%26;s=String.fromCharCode(65+m)+s;i=Math.floor((i-1)/26)}return s};
+const serial=(y,m,d)=>Math.round((Date.UTC(y,m,d)-Date.UTC(1899,11,30))/864e5);
+
+async function buildStatino(y,mo,base){
+  const n=new Date(y,mo+1,0).getDate(), tc=4+n, tl=colL(tc), ll=colL(3+n);
+  const zip=await JSZip.loadAsync(TPL,{base64:true});
+  const doc=new DOMParser().parseFromString(await zip.file('xl/worksheets/sheet1.xml').async('string'),'application/xml');
+  const NS=doc.documentElement.namespaceURI;
+  const sd=doc.getElementsByTagName('sheetData')[0];
+  const rowEl={};for(const e of sd.children)rowEl[e.getAttribute('r')]=e;
+  const el=(t,at,txt)=>{const e=doc.createElementNS(NS,t);if(at)for(const k in at)e.setAttribute(k,at[k]);if(txt!=null)e.textContent=txt;return e};
+  const fill=(c,val,f,str)=>{
+    while(c.firstChild)c.removeChild(c.firstChild);c.removeAttribute('t');
+    if(str!=null){c.setAttribute('t','inlineStr');const is=el('is');is.appendChild(el('t',null,str));c.appendChild(is)}
+    else{if(f)c.appendChild(el('f',null,f));if(val!=null)c.appendChild(el('v',null,String(val)))}
+    return c;
+  };
+  const mk=(col,r,s,val,f,str)=>fill(el('c',{r:colL(col)+r,s:s}),val,f,str);
+  const colOf=ref=>{let c=0;for(const ch of ref.replace(/\d+/g,''))c=c*26+ch.charCodeAt(0)-64;return c};
+  for(let r=1;r<=11;r++){const re=rowEl[r];if(!re)continue;for(const c of [...re.children])if(colOf(c.getAttribute('r'))>=4)re.removeChild(c)}
+  const add=(r,c)=>rowEl[r].appendChild(c);
+  const setRef=(ref,val,f,str)=>{const c=[...rowEl[ref.replace(/\D/g,'')].children].find(x=>x.getAttribute('r')===ref);if(c)fill(c,val,f,str)};
+  // intestazione
+  add(1,mk(tc,1,11,null,null,'Totale'));
+  const tgt=S.target*60, sums={4:0,5:0,6:0,7:0,8:0,9:0,10:0};
+  let expMin=0,ferMin=0;
+  for(let i=1;i<=n;i++){
+    const col=3+i, L=colL(col), d=new Date(y,mo,i), k=key(d), D=S.days[k]||null, dow=d.getDay();
+    const wk=dow>0&&dow<6, hol=!!(D&&D.hol), fer=!!(D&&D.fer);
+    const r=minutes(k), reg=Math.round(r.reg), co=Math.round(r.co);
+    const v={}, str={};let note=null;
+    if(wk&&!hol)expMin+=tgt;
+    if(fer){str[4]='R*';note='Ferie';if(wk&&!hol)ferMin+=tgt}
+    else if(D&&(D.sw||reg>0)){v[hol?7:dow===0?6:(D.sw?5:4)]=reg}
+    else if(!wk)str[4]='R';
+    if(co>0)v[8]=co;
+    let s48=0;for(let q=4;q<=8;q++)if(v[q]!=null)s48+=v[q];
+    add(2,mk(col,2,14,serial(y,mo,i)));
+    add(3,mk(col,3,i===1?32:1,null));
+    for(let q=4;q<=8;q++){
+      const sty=q<=5?19:17;
+      if(str[q]!=null)add(q,mk(col,q,sty,null,null,str[q]));
+      else if(v[q]!=null){add(q,mk(col,q,sty,v[q]/1440));sums[q]+=v[q]}
+      else add(q,mk(col,q,sty,null));
+    }
+    add(9,mk(col,9,20,s48/1440,`SUM(${L}4:${L}8)`));sums[9]+=s48;
+    if(D&&D.oc){const ov=Math.max(0,S.oncall*60-s48);add(10,mk(col,10,20,ov/1440,`MAX(0,$M$15-${L}9)`));sums[10]+=ov}
+    else add(10,mk(col,10,20,null));
+    add(11,note?mk(col,11,36,null,null,note):mk(col,11,36,null));
+  }
+  // colonna totale
+  add(2,mk(tc,2,10,serial(y,mo,1)));
+  add(3,mk(tc,3,2,null));
+  for(let q=4;q<=10;q++)add(q,mk(tc,q,33,sums[q]/1440,`SUM(D${q}:${ll}${q})`));
+  // intestazione A4/B4 e riga 15
+  const A4=[...rowEl[4].children].find(c=>c.getAttribute('r')==='A4'), B4=[...rowEl[4].children].find(c=>c.getAttribute('r')==='B4');
+  if(S.prog)fill(A4,null,null,S.prog); if(S.comm)fill(B4,null,null,S.comm);
+  const E=sums[9]/60, F=ferMin/60, Dh=expMin/60, G=E+F-Dh;
+  setRef('D15',Dh);
+  setRef('E15',E,`${tl}9*24`);
+  setRef('F15',F);
+  setRef('G15',G,'E15+F15-D15');
+  setRef('H15',base+G,`${base}+G15`);
+  setRef('M15',S.oncall/24);
+  // larghezze colonne, dimensione, cella orfana
+  const cols=doc.getElementsByTagName('cols')[0];while(cols.firstChild)cols.removeChild(cols.firstChild);
+  [[11.27,1,1],[12.9,2,2],[10.54,3,3],[6.4,4,3+n],[9.4,tc,tc]].forEach(([w,a,b])=>cols.appendChild(el('col',{width:w,customWidth:1,min:a,max:b})));
+  doc.getElementsByTagName('dimension')[0].setAttribute('ref','A1:'+tl+'17');
+  if(rowEl[17])while(rowEl[17].firstChild)rowEl[17].removeChild(rowEl[17].firstChild);
+  zip.file('xl/worksheets/sheet1.xml',new XMLSerializer().serializeToString(doc));
+  return zip.generateAsync({type:'blob',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+
+function openStatino(){
+  const y0=pref.getFullYear(), m0=pref.getMonth(), ny=new Date().getFullYear();
+  let ys='';for(let i=Math.min(ny-8,y0);i<=Math.max(ny+1,y0);i++)ys+=`<option value="${i}"${i===y0?' selected':''}>${i}</option>`;
+  const ms=MESI.map((m,i)=>`<option value="${i}"${i===m0?' selected':''}>${m}</option>`).join('');
+  $('sheet').innerHTML=`<h2>Statino Excel</h2><div class="two"><select id="st-m">${ms}</select><select id="st-y">${ys}</select></div><div class="btns"><button id="st-cancel">Annulla</button><button class="go" id="st-go">Genera</button></div>`;
+  $('ov').classList.add('on');
+  $('st-cancel').onclick=closePick;
+  $('st-go').onclick=async()=>{
+    const y=+$('st-y').value, mo=+$('st-m').value;
+    const bs=prompt(`Statino ${MESI[mo]} ${y}\n\nBilancio ore anno al mese precedente (in ore, es. 29.17).\nOK con 0 = solo il contributo del mese; oppure inserisci il valore di partenza:`,'0');
+    if(bs===null)return;
+    const base=parseFloat(String(bs).replace(',','.'));
+    if(isNaN(base))return alert('Valore non valido');
+    $('st-go').disabled=true;$('st-go').textContent='…';
+    try{
+      await loadZip();
+      const blob=await buildStatino(y,mo,base);
+      const name=`Statino_${MESI[mo]}_${String(y).slice(2)}${S.fname?'_'+S.fname:''}.xlsx`;
+      const file=new File([blob],name,{type:blob.type});
+      $('sheet').innerHTML=`<h2>Statino pronto</h2><div class="mu" style="margin-bottom:12px">${name}</div><div class="btns"><button id="st-close">Chiudi</button><button class="go" id="st-save">Salva / Condividi</button></div>`;
+      $('st-close').onclick=closePick;
+      $('st-save').onclick=()=>saveFile(file);
+    }catch(err){
+      alert('Impossibile creare il file (serve la connessione per caricare la libreria Excel).');
+      $('st-go').disabled=false;$('st-go').textContent='Genera';
+    }
+  };
+}
+$('stat').onclick=openStatino;
 
 setInterval(()=>{if(cur===key(new Date()))render()},30000);
 render();
